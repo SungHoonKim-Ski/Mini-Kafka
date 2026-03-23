@@ -1,0 +1,9 @@
+.gradle/
+build/
+*.class
+.omc/
+.claude/
+/tmp/
+.idea/
+*.iml
+out/

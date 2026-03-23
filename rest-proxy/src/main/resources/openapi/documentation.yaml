@@ -1,0 +1,595 @@
+openapi: "3.0.3"
+info:
+  title: "Mini-Kafka REST Proxy API"
+  description: "Mini-Kafka 브로커의 REST API. 실제 Kafka 프로토콜을 HTTP/JSON으로 노출합니다."
+  version: "0.1.0"
+servers:
+  - url: "http://localhost:8080"
+    description: "로컬 개발 서버"
+tags:
+  - name: "Broker"
+    description: "브로커 상태 및 헬스체크"
+  - name: "Topics"
+    description: "토픽 생성, 조회, 삭제"
+  - name: "Messages"
+    description: "메시지 생산 및 소비"
+  - name: "Groups"
+    description: "컨슈머 그룹 조회"
+
+paths:
+  /:
+    get:
+      operationId: "getBrokerInfo"
+      summary: "브로커 정보 조회"
+      description: "Mini-Kafka 브로커의 상태, 버전, 가동 시간을 반환합니다. 브로커가 정상적으로 실행 중인지 확인하고, 현재 Kafka 포트와 HTTP 포트, 가동 시간 등 운영 정보를 얻을 수 있습니다."
+      tags:
+        - "Broker"
+      responses:
+        "200":
+          description: "브로커 정보 반환 성공"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrokerInfo"
+              example:
+                name: "mini-kafka"
+                version: "0.1.0"
+                status: "running"
+                kafkaPort: 9092
+                httpPort: 8080
+                uptimeMs: 123456
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "internal_error"
+                message: "Internal server error"
+
+  /health:
+    get:
+      operationId: "healthCheck"
+      summary: "헬스체크"
+      description: "브로커 생존 확인. 로드밸런서나 모니터링 도구에서 사용합니다. 브로커가 요청을 처리할 수 있는 상태이면 'ok'를 반환합니다."
+      tags:
+        - "Broker"
+      responses:
+        "200":
+          description: "정상 응답"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: "ok"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "internal_error"
+                message: "Internal server error"
+
+  /topics:
+    get:
+      operationId: "listTopics"
+      summary: "토픽 목록 조회"
+      description: "브로커에 존재하는 모든 토픽의 이름 목록을 반환합니다. 내부 토픽(__consumer_offsets 등)은 제외됩니다. 결과는 알파벳 순으로 정렬됩니다."
+      tags:
+        - "Topics"
+      responses:
+        "200":
+          description: "토픽 이름 목록 반환 성공"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+              example:
+                - "my-topic"
+                - "orders"
+                - "user-events"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      operationId: "createTopic"
+      summary: "토픽 생성"
+      description: "새 토픽을 생성합니다. 이미 존재하는 토픽명을 사용하면 에러를 반환합니다. 내부적으로 Kafka AdminClient의 createTopics API를 사용하며, replication factor는 1로 고정됩니다."
+      tags:
+        - "Topics"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTopicRequest"
+            example:
+              name: "my-topic"
+              partitions: 3
+      responses:
+        "201":
+          description: "토픽 생성 성공"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopicInfo"
+              example:
+                name: "my-topic"
+                partitions: 3
+                partitionDetails:
+                  - partition: 0
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 0
+                  - partition: 1
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 0
+                  - partition: 2
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 0
+        "400":
+          description: "잘못된 요청 (이름이 비어있거나 파티션 수가 1 미만)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "bad_request"
+                message: "Topic name must not be blank"
+        "500":
+          description: "서버 내부 오류 (이미 존재하는 토픽 등)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "internal_error"
+                message: "Topic 'my-topic' already exists."
+
+  /topics/{topic}:
+    get:
+      operationId: "describeTopic"
+      summary: "토픽 상세 조회"
+      description: "토픽의 파티션 수, 각 파티션의 리더, 시작/끝 오프셋 등 상세 정보를 반환합니다. 내부적으로 Kafka AdminClient의 describeTopics와 listOffsets API를 사용합니다."
+      tags:
+        - "Topics"
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          description: "조회할 토픽 이름"
+          schema:
+            type: string
+          example: "my-topic"
+      responses:
+        "200":
+          description: "토픽 상세 정보 반환 성공"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopicInfo"
+              example:
+                name: "my-topic"
+                partitions: 3
+                partitionDetails:
+                  - partition: 0
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 42
+                  - partition: 1
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 15
+                  - partition: 2
+                    leader: 0
+                    startOffset: 0
+                    endOffset: 27
+        "404":
+          description: "토픽을 찾을 수 없음"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "not_found"
+                message: "Topic 'my-topic' not found"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    delete:
+      operationId: "deleteTopic"
+      summary: "토픽 삭제"
+      description: "토픽과 해당 데이터를 삭제합니다. 복구할 수 없습니다. 내부적으로 Kafka AdminClient의 deleteTopics API를 사용합니다."
+      tags:
+        - "Topics"
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          description: "삭제할 토픽 이름"
+          schema:
+            type: string
+          example: "my-topic"
+      responses:
+        "204":
+          description: "토픽 삭제 성공 (본문 없음)"
+        "404":
+          description: "토픽을 찾을 수 없음"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "not_found"
+                message: "Topic 'my-topic' not found"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /topics/{topic}/messages:
+    post:
+      operationId: "produceMessage"
+      summary: "메시지 생산 (Produce)"
+      description: "지정한 토픽에 메시지를 전송합니다. key는 선택이며, partition을 지정하지 않으면 라운드로빈으로 배분됩니다. 내부적으로 Kafka Produce 프로토콜을 사용합니다. acks=1 설정으로 리더 파티션에 기록이 확인되면 응답합니다."
+      tags:
+        - "Messages"
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          description: "메시지를 전송할 토픽 이름"
+          schema:
+            type: string
+          example: "my-topic"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProduceMessageRequest"
+            example:
+              key: "user-1"
+              value: "hello kafka"
+              partition: 0
+      responses:
+        "201":
+          description: "메시지 전송 성공"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProduceResult"
+              example:
+                topic: "my-topic"
+                partition: 0
+                offset: 42
+                timestamp: 1711234567890
+        "400":
+          description: "잘못된 요청 (메시지 값이 비어있음)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "bad_request"
+                message: "Message value must not be empty"
+        "404":
+          description: "토픽을 찾을 수 없음"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "not_found"
+                message: "Topic 'my-topic' not found"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    get:
+      operationId: "consumeMessages"
+      summary: "메시지 소비 (Consume)"
+      description: "지정한 토픽에서 메시지를 읽습니다. partition과 offset을 지정하면 해당 위치부터, 지정하지 않으면 모든 파티션의 처음부터 읽습니다. 컨슈머 그룹 없이 직접 읽기(assign+seek) 방식을 사용합니다. 매 요청마다 새로운 컨슈머를 생성하며 요청 완료 후 즉시 닫습니다."
+      tags:
+        - "Messages"
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          description: "메시지를 읽을 토픽 이름"
+          schema:
+            type: string
+          example: "my-topic"
+        - name: partition
+          in: query
+          required: false
+          description: "읽을 파티션 번호. 지정하지 않으면 모든 파티션에서 읽습니다."
+          schema:
+            type: integer
+          example: 0
+        - name: offset
+          in: query
+          required: false
+          description: "읽기 시작 오프셋. 지정하지 않으면 파티션의 처음부터 읽습니다."
+          schema:
+            type: integer
+            format: int64
+            default: 0
+          example: 0
+        - name: limit
+          in: query
+          required: false
+          description: "최대 메시지 수"
+          schema:
+            type: integer
+            default: 10
+          example: 10
+        - name: timeout
+          in: query
+          required: false
+          description: "대기 시간(ms). 이 시간 안에 메시지가 도착하지 않으면 빈 결과를 반환합니다."
+          schema:
+            type: integer
+            default: 5000
+          example: 5000
+      responses:
+        "200":
+          description: "메시지 목록 반환 성공"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ConsumeRecord"
+              example:
+                - topic: "my-topic"
+                  partition: 0
+                  offset: 0
+                  key: "user-1"
+                  value: "hello kafka"
+                  timestamp: 1711234567890
+                - topic: "my-topic"
+                  partition: 0
+                  offset: 1
+                  key: null
+                  value: "second message"
+                  timestamp: 1711234567900
+        "404":
+          description: "토픽을 찾을 수 없음"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "not_found"
+                message: "Topic 'my-topic' not found"
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /groups:
+    get:
+      operationId: "listConsumerGroups"
+      summary: "컨슈머 그룹 목록"
+      description: "현재 브로커에 등록된 컨슈머 그룹 목록을 반환합니다. 현재는 스텁 구현으로 빈 배열을 반환합니다."
+      tags:
+        - "Groups"
+      responses:
+        "200":
+          description: "컨슈머 그룹 목록 반환 성공"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+              example: []
+        "500":
+          description: "서버 내부 오류"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  schemas:
+    CreateTopicRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: "생성할 토픽 이름"
+          example: "my-topic"
+        partitions:
+          type: integer
+          description: "파티션 수 (기본값: 1)"
+          default: 1
+          minimum: 1
+          example: 3
+
+    ProduceMessageRequest:
+      type: object
+      required:
+        - value
+      properties:
+        key:
+          type: string
+          nullable: true
+          description: "메시지 키. 같은 키를 가진 메시지는 항상 같은 파티션에 기록됩니다."
+          example: "user-1"
+        value:
+          type: string
+          description: "메시지 값 (본문). 빈 문자열은 허용되지 않습니다."
+          example: "hello kafka"
+        partition:
+          type: integer
+          nullable: true
+          description: "대상 파티션 번호. 지정하지 않으면 키 해시 또는 라운드로빈으로 결정됩니다."
+          example: 0
+
+    BrokerInfo:
+      type: object
+      properties:
+        name:
+          type: string
+          description: "브로커 이름"
+          example: "mini-kafka"
+        version:
+          type: string
+          description: "브로커 버전"
+          example: "0.1.0"
+        status:
+          type: string
+          description: "브로커 상태"
+          example: "running"
+        kafkaPort:
+          type: integer
+          description: "Kafka 프로토콜 포트"
+          example: 9092
+        httpPort:
+          type: integer
+          description: "HTTP REST 프록시 포트"
+          example: 8080
+        uptimeMs:
+          type: integer
+          format: int64
+          description: "브로커 가동 시간 (밀리초)"
+          example: 123456
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          description: "헬스 상태 ('ok' = 정상)"
+          example: "ok"
+
+    TopicInfo:
+      type: object
+      properties:
+        name:
+          type: string
+          description: "토픽 이름"
+          example: "my-topic"
+        partitions:
+          type: integer
+          description: "파티션 수"
+          example: 3
+        partitionDetails:
+          type: array
+          description: "각 파티션의 상세 정보"
+          items:
+            $ref: "#/components/schemas/PartitionDetail"
+
+    PartitionDetail:
+      type: object
+      properties:
+        partition:
+          type: integer
+          description: "파티션 번호"
+          example: 0
+        leader:
+          type: integer
+          description: "리더 브로커 ID"
+          example: 0
+        startOffset:
+          type: integer
+          format: int64
+          description: "시작 오프셋 (가장 오래된 메시지)"
+          example: 0
+        endOffset:
+          type: integer
+          format: int64
+          description: "끝 오프셋 (다음 메시지가 기록될 위치)"
+          example: 42
+
+    ProduceResult:
+      type: object
+      properties:
+        topic:
+          type: string
+          description: "메시지가 기록된 토픽"
+          example: "my-topic"
+        partition:
+          type: integer
+          description: "메시지가 기록된 파티션"
+          example: 0
+        offset:
+          type: integer
+          format: int64
+          description: "메시지의 오프셋"
+          example: 42
+        timestamp:
+          type: integer
+          format: int64
+          description: "메시지 타임스탬프 (epoch ms)"
+          example: 1711234567890
+
+    ConsumeRecord:
+      type: object
+      properties:
+        topic:
+          type: string
+          description: "메시지가 속한 토픽"
+          example: "my-topic"
+        partition:
+          type: integer
+          description: "메시지가 속한 파티션"
+          example: 0
+        offset:
+          type: integer
+          format: int64
+          description: "메시지의 오프셋"
+          example: 0
+        key:
+          type: string
+          nullable: true
+          description: "메시지 키 (없을 수 있음)"
+          example: "user-1"
+        value:
+          type: string
+          description: "메시지 값"
+          example: "hello kafka"
+        timestamp:
+          type: integer
+          format: int64
+          description: "메시지 타임스탬프 (epoch ms)"
+          example: 1711234567890
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          description: "에러 코드"
+          example: "not_found"
+        message:
+          type: string
+          description: "사람이 읽을 수 있는 에러 메시지"
+          example: "Topic 'my-topic' not found"
